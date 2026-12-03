@@ -57,11 +57,11 @@ Then edit `.env` and set variables according to your needs.
 
 The host directory must exist before `docker compose up -d` and must be writable by the user the container runs as:
 
-| Directory          | Owner                                             |
-| ------------------ | ------------------------------------------------- |
-| `sites`            | uid/gid `1000` (the `frappe` user of the image)   |
-| `db-data`          | uid/gid `999` (the `mariadb` or `postgres` image) |
-| `redis-queue-data` | uid/gid `999` (the `redis` image)                 |
+| Directory          | Owner / Permissions                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `sites`            | uid `1000`, gid `0` (root group) with group write permissions (`chmod -R g=u` or `775`), supporting arbitrary UIDs in OpenShift |
+| `db-data`          | uid/gid `999` (the `mariadb` or `postgres` image)                                                                               |
+| `redis-queue-data` | uid/gid `999` (the `redis` image)                                                                                               |
 
 > Warning: with a bind mount, the data lives on the host, not inside the Docker volume. Removing the volume (for example with `docker compose down -v`) will **not** delete the data. To actually erase the data, delete the host directory manually with `rm -r <data path>`.
 
@@ -69,7 +69,7 @@ The host directory must exist before `docker compose up -d` and must be writable
 
 ```bash
 mkdir -p /srv/frappe/{sites,db-data,redis-queue-data}
-chown 1000:1000 /srv/frappe/sites
+chown 1000:0 /srv/frappe/sites && chmod 775 /srv/frappe/sites
 chown 999:999 /srv/frappe/db-data /srv/frappe/redis-queue-data
 ```
 
@@ -151,29 +151,39 @@ If your site is named `example.com` and you access it via that domain, no need t
 | ---------------- | ------------------------------ | --------------------- | ------------------------------------------------------- |
 | `CUSTOM_IMAGE`   | Custom Docker image repository | Frappe official image | Leave empty to use default                              |
 | `CUSTOM_TAG`     | Custom Docker image tag        | Latest stable         | Corresponds to `FRAPPE_VERSION`                         |
-| `PULL_POLICY`    | Image pull behavior            | `always`              | Options: `always`, `never`, `if-not-present`            |
+| `PULL_POLICY`    | Image pull behavior            | `always`              | Options: `always`, `never`, `missing`, `if_not_present` |
 | `RESTART_POLICY` | Container restart behavior     | `unless-stopped`      | Options: `no`, `always`, `unless-stopped`, `on-failure` |
 
 ---
 
 ## Backend (Gunicorn) Configuration
 
-| Variable           | Purpose                                                        | Default | When to Set / Allowed Values                                                     |
-| :----------------- | :------------------------------------------------------------- | :------ | :------------------------------------------------------------------------------- |
-| `GUNICORN_WORKERS` | Number of worker processes handling web requests               | `2`     | Scale up for multi-core CPUs. Formula: `(2 x Cores) + 1`                         |
-| `GUNICORN_THREADS` | Number of concurrent threads per worker process                | `4`     | Increase to handle more simultaneous I/O-bound requests without high memory cost |
-| `GUNICORN_TIMEOUT` | Max time a worker can spend on a single request before restart | `120`   | Increase if long-running reports or data imports time out                        |
+| Variable              | Purpose                                                        | Default         | When to Set / Allowed Values                                                                                  |
+| :-------------------- | :------------------------------------------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------ |
+| `GUNICORN_WORKERS`    | Number of worker processes handling web requests               | `2`             | Scale up for multi-core CPUs. Formula: `(2 x Cores) + 1`                                                      |
+| `GUNICORN_THREADS`    | Number of concurrent threads per worker process                | `4`             | Increase to handle more simultaneous I/O-bound requests without high memory cost                              |
+| `GUNICORN_TIMEOUT`    | Max time a worker can spend on a single request before restart | `120`           | Increase if long-running reports or data imports time out                                                     |
+| `FORWARDED_ALLOW_IPS` | Proxy IPs Gunicorn trusts for forwarded HTTPS information      | `127.0.0.1,::1` | Comma-separated IPs; `*` trusts all reachable callers. Gunicorn 23 accepts neither DNS names nor CIDR ranges. |
+
+For configuration and upgrade steps, see
+[Configure forwarded HTTPS](../11-how-to/13-configure-forwarded-https.md).
 
 ---
 
 ## Frontend Nginx Configuration (inside the frontend container)
 
-| Variable               | Purpose                            | Default        | Allowed Values                               |
-| ---------------------- | ---------------------------------- | -------------- | -------------------------------------------- |
-| `BACKEND`              | Backend service address and port   | `0.0.0.0:8000` | `{host}:{port}`                              |
-| `SOCKETIO`             | Socket.IO service address and port | `0.0.0.0:9000` | `{host}:{port}`                              |
-| `PROXY_READ_TIMEOUT`   | Upstream request timeout           | `120s`         | Any nginx timeout value (e.g., `300s`, `5m`) |
-| `CLIENT_MAX_BODY_SIZE` | Maximum upload file size           | `50m`          | Any nginx size value (e.g., `100m`, `1g`)    |
+| Variable                         | Purpose                                                                              | Default                                | Allowed Values                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------- | ----------------------------------------------- |
+| `NGINX_LISTEN_PORT`              | Sets the `listen` directive                                                          | `8080`                                 | `{port}`                                        |
+| `TRUST_UPSTREAM_FORWARDED_PROTO` | Preserve an upstream HTTPS indication instead of using Nginx's own connection scheme | `off`; proxy overrides default to `on` | `on` or `off`; does not validate the source IP  |
+| `BACKEND`                        | Backend service address and port                                                     | `0.0.0.0:8000`                         | `{host}:{port}`                                 |
+| `SOCKETIO`                       | Socket.IO service address and port                                                   | `0.0.0.0:9000`                         | `{host}:{port}`                                 |
+| `PROXY_READ_TIMEOUT`             | Upstream request timeout                                                             | `120s`                                 | Any nginx timeout value (e.g., `300s`, `5m`)    |
+| `CLIENT_MAX_BODY_SIZE`           | Maximum upload file size                                                             | `50m`                                  | Any nginx size value (e.g., `100m`, `1g`)       |
+| `NGINX_WORKER_SHUTDOWN_TIMEOUT`  | Max wait for open connections on graceful shutdown (`SIGQUIT`)                       | `8s`                                   | Any nginx time value; below `stop_grace_period` |
+
+For the network trust model, see
+[Forwarded protocol and trust boundaries](../13-explanation/04-tls-ssl-approaches.md#forwarded-protocol-and-trust-boundaries).
 
 ### Real IP Configuration (Behind Proxy)
 
